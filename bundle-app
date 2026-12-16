@@ -1,0 +1,28 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+./swift-local build
+app=.build/AirCrate.app/Contents
+icons=.build/AirCrate.iconset
+mkdir -p "$app/MacOS" "$app/Resources" "$icons"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" Resources/AirCrate.png --out "$icons/icon_${size}x${size}.png" >/dev/null
+    sips -z "$((size*2))" "$((size*2))" Resources/AirCrate.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$icons" -o "$app/Resources/AirCrate.icns"
+cp .build/debug/AirCrate "$app/MacOS/AirCrate"
+cat > "$app/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>AirCrate</string>
+<key>CFBundleIdentifier</key><string>com.rltvty.AirCrate</string>
+<key>CFBundleIconFile</key><string>AirCrate.icns</string>
+<key>CFBundleName</key><string>AirCrate</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>5</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+codesign --force --sign - .build/AirCrate.app
+touch .build/AirCrate.app

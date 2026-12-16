@@ -1,0 +1,26 @@
+#!/bin/bash
+# Some Command Line Tools upgrades leave a second SwiftBridging definition
+# and a pre-Swift 6 private manifest interface. Shadow only those stale files.
+set -eu
+root="$(xcode-select -p)/usr"
+legacy="$root/include/swift/module.modulemap"
+current="$root/include/swift/bridging.modulemap"
+manifest="$root/lib/swift/pm/ManifestAPI/PackageDescription.swiftmodule/$(uname -m)-apple-macos"
+command="${1:-run}"
+if [ "$#" -gt 0 ]; then shift; fi
+if ! [[ -f "$legacy" && -f "$current" ]] || ! grep -q "module SwiftBridging" "$legacy"; then
+    exec swift "$command" "$@"
+fi
+cache="$PWD/.build/local-tools"
+mkdir -p "$cache"
+touch "$cache/empty.modulemap"
+overlay="$cache/overlay.json"
+cat > "$overlay" <<JSON
+{"version":0,"roots":[
+  {"type":"file","name":"$legacy","external-contents":"$cache/empty.modulemap"},
+  {"type":"file","name":"$manifest.private.swiftinterface","external-contents":"$manifest.swiftinterface"}
+]}
+JSON
+exec swift "$command" -Xbuild-tools-swiftc -vfsoverlay -Xbuild-tools-swiftc "$overlay" \
+    -Xbuild-tools-swiftc -module-cache-path -Xbuild-tools-swiftc "$cache/modules" \
+    -Xswiftc -vfsoverlay -Xswiftc "$overlay" "$@"
