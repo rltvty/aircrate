@@ -2,24 +2,13 @@ import SwiftUI
 
 @main
 struct AirCrate: App {
-    @State private var library: Library
-    @State private var player: PlayerWindow
-
-    init() {
-        let radio = Radio()
-        _library = State(initialValue: Library(radio: radio))
-        _player = State(initialValue: PlayerWindow(defaults: radio.history.defaults))
-    }
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var app
 
     var body: some Scene {
-        Window("AirCrate", id: "player") {
-            PlayerView(library: library, player: player, mini: false)
+        @Bindable var player = app.player
+        return Window("AirCrate", id: "player") {
+            PlayerView(library: app.library, player: player, mini: false)
                 .background(WindowReader(player: player))
-                .onAppear {
-                    guard !player.menuOnly else { return }
-                    player.showInDock()
-                    NSApp.activate(ignoringOtherApps: true)
-                }
         }
         .windowResizability(.contentSize)
         .windowStyle(.hiddenTitleBar)
@@ -27,16 +16,44 @@ struct AirCrate: App {
             CommandGroup(after: .toolbar) {
                 Button(player.drawerOpen ? "Hide Playlist" : "Show Playlist") {
                     player.toggleDrawer()
-                }.keyboardShortcut("p", modifiers: [.command, .shift])
+                }
                 Toggle("Always on Top", isOn: $player.pinned)
-                Button("Menu Bar Only") { player.toggleMenuOnly() }
+                Button(player.menuOnly ? "Show Player" : "Hide Player") { player.toggleMenuOnly() }
             }
         }
+    }
+}
 
-        MenuBarExtra("AirCrate", systemImage: "radio") {
-            PlayerView(library: library, player: player, mini: true)
-        }
-        .menuBarExtraStyle(.window)
+@MainActor
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    let library = Library(radio: Radio())
+    lazy var player = PlayerWindow(defaults: library.radio.history.defaults)
+    private lazy var status = StatusItem(library: library, player: player)
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        status.install()
+        player.restoreVisibility()
+        Task { await library.loadStations() }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let alert = NSAlert()
+        alert.messageText = "Quit AirCrate?"
+        alert.informativeText = library.radio.captureEnabled
+            ? "Playback and recording will stop. Any unfinished recording will be discarded."
+            : "Playback will stop."
+        alert.addButton(withTitle: "Keep Running")
+        alert.addButton(withTitle: "Quit AirCrate").hasDestructiveAction = true
+        alert.window.level = .modalPanel
+        sender.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        library.stop()
+        library.radio.shutdown()
     }
 }
 
@@ -61,16 +78,15 @@ private struct Key: ButtonStyle {
 }
 
 struct PlayerView: View {
+    @Environment(\.openWindow) private var openWindow
     @Bindable var library: Library
     let player: PlayerWindow
     let mini: Bool
     private var radio: Radio { library.radio }
     private var playing: Bool { library.playing }
     private var paused: Bool { library.paused }
-    @State private var stations: [Station] = []
     private var history: History { radio.history }
     private var track: String { library.title }
-    @State private var catalogError: String?
     private var stationName: String { radio.station?.name ?? "No station" }
     @State private var confirmStopRecording = false
     private var showRemaining: Bool { library.showRemaining }
@@ -78,32 +94,14 @@ struct PlayerView: View {
 
     var body: some View {
         if mini {
-            miniPlayer
+            miniPlayer.focusEffectDisabled()
         } else {
-            mainPlayer
+            mainPlayer.focusEffectDisabled()
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     library.refresh()
                 }
                 .onChange(of: player.drawerOpen) {
                     if player.drawerOpen && player.selectedTab == .recent { library.refresh() }
-                }
-                .task {
-                    guard !library.enabled else { return }
-                    do {
-                        let config = try StationConfig.read()
-                        do {
-                            stations = try await config.load()
-                        } catch {
-                            guard !config.localStations.isEmpty else { throw error }
-                            stations = config.localStations
-                            catalogError = "Catalog unavailable. Using local stations."
-                        }
-                        try Task.checkCancellation()
-                        radio.updateStation(from: stations)
-                        library.start()
-                    } catch {
-                        if !Task.isCancelled { catalogError = error.localizedDescription }
-                    }
                 }
                 .alert("Stop recording?", isPresented: $confirmStopRecording) {
                     Button("Keep Recording", role: .cancel) {}
@@ -112,13 +110,12 @@ struct PlayerView: View {
                     Text("Any unfinished recording will be discarded. Playback and saved files will be unaffected.")
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
-                    if let window = event.object as? NSWindow, window === player.window {
+                    guard let window = event.object as? NSWindow, window === player.window else { return }
+                    // If the user cancels termination, restore the window they just closed.
+                    DispatchQueue.main.async { [openWindow] in
                         NSApp.terminate(nil)
+                        openWindow(id: "player")
                     }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    library.stop()
-                    radio.shutdown()
                 }
         }
     }
@@ -138,12 +135,6 @@ struct PlayerView: View {
                 HStack { trackControls(track, showLabel: true) }
             }
             transport.buttonStyle(Key()).disabled(radio.station == nil)
-            Divider()
-            HStack {
-                Button(player.menuOnly ? "Show Player" : "Menu Bar Only") { player.toggleMenuOnly() }
-                Spacer()
-                Button("Quit AirCrate") { NSApp.terminate(nil) }
-            }.buttonStyle(.plain).font(.caption)
         }
         .padding(14).frame(width: 362)
         .foregroundStyle(phosphor).background(panel.gradient)
@@ -164,7 +155,7 @@ struct PlayerView: View {
                 }.frame(height: 20)
             }
             transport.disabled(radio.station == nil)
-            if let message = history.tagError ?? library.error ?? library.monitor.error ?? radio.error ?? catalogError {
+            if let message = history.tagError ?? library.error ?? library.monitor.error ?? radio.error ?? library.catalogError {
                 Text(message).foregroundStyle(gold).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             }
             if player.drawerOpen {
@@ -180,6 +171,7 @@ struct PlayerView: View {
                     case .recent: recentList
                     }
                 }
+                .focusable(false)
                 .frame(height: 175).background(.black).border(.gray)
                 HStack {
                     Text(radio.captureStatus.rawValue.uppercased()).bold().foregroundStyle(captureColor)
@@ -224,7 +216,7 @@ struct PlayerView: View {
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).focusable(false)
                 .disabled(library.current == nil)
                 .help(showRemaining ? "Show elapsed time" : "Show remaining time")
                 .accessibilityLabel(showRemaining ? "Time remaining" : "Elapsed time")
@@ -339,9 +331,9 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: playing && !paused ? "pause.fill" : "play.fill")
             }
+            .focusable(false)
             .disabled(library.enabled && !playing)
             .help(paused ? "Resume" : playing ? "Pause" : "Play")
-            .keyboardShortcut(.space, modifiers: [])
             Button { library.live() } label: {
                 HStack(spacing: 6) {
                     Circle().fill(liveColor).frame(width: 8, height: 8)
@@ -353,7 +345,7 @@ struct PlayerView: View {
                 .border(liveColor.opacity(0.7))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).focusable(false)
             .help("Jump to live and discard buffered audio")
             .accessibilityValue(sourceLabel)
             if !mini {
@@ -362,13 +354,14 @@ struct PlayerView: View {
                     Button { NSWorkspace.shared.activateFileViewerSelecting([item.url]) } label: {
                         Image(systemName: "folder").frame(width: 24, height: 30).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).focusable(false)
                     .help("Reveal in Finder • " + item.title)
                     .accessibilityLabel("Reveal in Finder")
                 }
             }
             if library.canResumeStream {
                 Button("RESUME") { library.resumeStream() }
+                    .focusable(false)
                     .accessibilityLabel("Resume stream")
                     .help("Resume the stream where you left off")
             }
@@ -379,10 +372,11 @@ struct PlayerView: View {
                     .foregroundStyle(library.muted ? gold : .white)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).focusable(false)
             .accessibilityLabel(library.muted ? "Unmute" : "Mute")
             .help(library.muted ? "Unmute" : "Mute")
             Slider(value: $library.volume, in: 0...1).tint(gold).frame(width: 80)
+                .focusable(false)
                 .accessibilityLabel("Volume")
         }
     }
@@ -392,7 +386,7 @@ struct PlayerView: View {
             player.selectedTab = tab
             if tab == .recent { library.refresh() }
         }
-            .buttonStyle(.plain).bold().tracking(1).fixedSize()
+            .buttonStyle(.plain).focusable(false).bold().tracking(1).fixedSize()
             .foregroundStyle(player.selectedTab == tab ? gold : .white)
             .padding(.horizontal, 6).padding(.vertical, 4)
             .background(player.selectedTab == tab ? Color.black : Color.clear)
@@ -419,7 +413,7 @@ struct PlayerView: View {
             .foregroundStyle(flagged ? Color.orange : Color(white: 0.74))
             .frame(minWidth: 22, minHeight: 20).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).focusable(false)
         .help(help)
         .accessibilityLabel(help + " • " + title)
     }
@@ -435,7 +429,7 @@ struct PlayerView: View {
                         .frame(width: 21, height: 20).contentShape(Rectangle())
                         .foregroundStyle(score <= rating ? gold : Color.gray)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).focusable(false)
                 .help(score == rating ? "Clear rating" : "Rate \(score) out of 5")
                 .accessibilityLabel("Rate \(title) \(score) out of 5")
             }
@@ -460,7 +454,7 @@ struct PlayerView: View {
                         if let item = library.tracks.first(where: { $0.title == title }) {
                             Button { library.play(item) } label: {
                                 Text("▶ " + title).lineLimit(2)
-                            }.buttonStyle(.plain).help("Play saved file • " + title)
+                            }.buttonStyle(.plain).focusable(false).help("Play saved file • " + title)
                         } else {
                             Text(title).lineLimit(2).help(title)
                         }
@@ -479,7 +473,7 @@ struct PlayerView: View {
     private var stationList: some View {
         ScrollView {
             VStack(spacing: 0) {
-                ForEach(Array(stations.enumerated()), id: \.element.id) { index, station in
+                ForEach(Array(library.stations.enumerated()), id: \.element.id) { index, station in
                     let selected = station.id == radio.station?.id
                     Button {
                         radio.select(station)
@@ -495,7 +489,7 @@ struct PlayerView: View {
                         .foregroundStyle(selected ? .white : phosphor)
                         .background(selected ? Color.indigo.opacity(0.65) : .black)
                         .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).focusable(false)
                 }
             }
         }
@@ -522,7 +516,7 @@ struct PlayerView: View {
                 .font(.system(size: 19)).foregroundStyle(captureColor)
                 .frame(width: 30, height: 30).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain).focusable(false)
         .accessibilityLabel(radio.captureEnabled ? "Stop recording" : "Start recording")
         .accessibilityValue(recordingInfo)
         .help(recordingInfo + (radio.captureEnabled ? "\nStop recording…" : "\nStart recording"))
@@ -535,6 +529,7 @@ struct PlayerView: View {
                     .foregroundStyle(player.pinned ? gold : .white)
                     .frame(width: 26, height: 26).contentShape(Rectangle())
             }
+            .focusable(false)
             .help(player.pinned ? "Disable Always on Top" : "Keep player on top")
             .accessibilityLabel("Always on Top")
             .accessibilityValue(player.pinned ? "On" : "Off")
@@ -543,6 +538,7 @@ struct PlayerView: View {
                     .foregroundStyle(.white)
                     .frame(width: 26, height: 26).contentShape(Rectangle())
             }
+            .focusable(false)
             .help(player.drawerOpen ? "Hide stations and recent tracks" : "Show stations and recent tracks")
             .accessibilityLabel(player.drawerOpen ? "Hide playlist" : "Show playlist")
         }
