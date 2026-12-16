@@ -73,6 +73,8 @@ private struct Preview {
 /// Recent previews temporarily replace the station monitor.
 @Observable @MainActor
 final class Library: NSObject, @preconcurrency AVAudioPlayerDelegate {
+    private(set) var stations: [Station] = []
+    private(set) var catalogError: String?
     private(set) var tracks: [SavedTrack] = []
     private(set) var current: SavedTrack?
     let monitor = Monitor()
@@ -128,6 +130,7 @@ final class Library: NSObject, @preconcurrency AVAudioPlayerDelegate {
         super.init()
         applyVolume()
         radio.onFinished = { [weak self] _ in self?.refresh() }
+        monitor.onUnderrun = { [weak radio] in radio?.streamInterrupted() }
         radio.onAudio = { [weak monitor] in monitor?.append($0, title: $1) }
         radio.onReset = { [weak monitor] in
             let paused = monitor?.paused == true
@@ -142,6 +145,24 @@ final class Library: NSObject, @preconcurrency AVAudioPlayerDelegate {
             radio.history.refresh(tracks)
             error = nil
         } catch { self.error = error.localizedDescription }
+    }
+
+    func loadStations() async {
+        do {
+            let config = try StationConfig.read()
+            do {
+                stations = try await config.load()
+            } catch {
+                guard !config.localStations.isEmpty else { throw error }
+                stations = config.localStations
+                catalogError = "Catalog unavailable. Using local stations."
+            }
+            try Task.checkCancellation()
+            radio.updateStation(from: stations)
+            start()
+        } catch {
+            if !Task.isCancelled { catalogError = error.localizedDescription }
+        }
     }
 
     func start() {

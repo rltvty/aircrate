@@ -99,6 +99,7 @@ final class Radio {
     private(set) var title: String?
     private(set) var hasMetadata: Bool?
     private(set) var recordedBytes = 0
+    @ObservationIgnored private var lastAudio: ContinuousClock.Instant?
     private var startupUntil: ContinuousClock.Instant?
     private var writerStatus: CaptureStatus = .waiting
     private var recordingTitle: String?
@@ -162,12 +163,27 @@ final class Radio {
         reconcile()
     }
 
+    // A stalled connection can resume without closing. Discard both the take
+    // and its overlap, then treat the resumed audio like a fresh stream join.
+    func streamInterrupted(now: ContinuousClock.Instant = .now) {
+        lastAudio = nil
+        resetRecording()
+        startupUntil = now + ICY.startupWindow
+    }
+
     func receive(_ event: ICY.Event, now: ContinuousClock.Instant = .now) throws {
         if case .availability(let available) = event {
+            streamInterrupted(now: now)
+            title = nil
             hasMetadata = available
-            startupUntil = now + ICY.startupWindow
             return
         }
+        // Check before accepting a title or a batch that might finalize a split.
+        // Paused listening and saved-file previews have no underrun callback.
+        if let lastAudio, now - lastAudio >= .seconds(3) {
+            streamInterrupted(now: now)
+        }
+        if case .frames(let frames) = event, !frames.isEmpty { lastAudio = now }
         if captureEnabled && hasMetadata == true && recording == nil {
             let writer = TrackWriter(directory: directory, history: history)
             writer.onFinished = { [weak self] url in self?.onFinished?(url) }
@@ -229,6 +245,7 @@ final class Radio {
 
     private func reset() {
         resetRecording()
+        lastAudio = nil
         startupUntil = nil
         hasMetadata = nil
         title = nil

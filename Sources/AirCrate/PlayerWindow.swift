@@ -5,7 +5,9 @@ final class PlayerWindow {
     enum Tab: String { case stations = "STATIONS", recent = "RECENT" }
 
     private let defaults: UserDefaults
-    private(set) var menuOnly = false
+    private(set) var menuOnly: Bool {
+        didSet { defaults.set(menuOnly, forKey: "menuOnly") }
+    }
     var drawerOpen: Bool {
         didSet { defaults.set(drawerOpen, forKey: "drawerOpen") }
     }
@@ -21,13 +23,27 @@ final class PlayerWindow {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        menuOnly = defaults.bool(forKey: "menuOnly")
         drawerOpen = defaults.object(forKey: "drawerOpen") as? Bool ?? true
         selectedTab = Tab(rawValue: defaults.string(forKey: "selectedTab") ?? "") ?? .recent
         pinned = defaults.bool(forKey: "alwaysOnTop")
     }
 
     @ObservationIgnored weak var window: NSWindow? {
-        didSet { window?.level = pinned ? .floating : .normal }
+        didSet {
+            window?.level = pinned ? .floating : .normal
+            // Ask before closing so Keep Running leaves the player in place.
+            let close = window?.standardWindowButton(.closeButton)
+            close?.target = NSApp
+            close?.action = #selector(NSApplication.terminate(_:))
+            if menuOnly {
+                // SwiftUI can order the window front after attaching the content.
+                window?.alphaValue = 0
+                DispatchQueue.main.async { [weak self] in
+                    if let self, self.menuOnly { self.window?.orderOut(nil) }
+                }
+            }
+        }
     }
 
     func toggleDrawer() {
@@ -51,17 +67,20 @@ final class PlayerWindow {
     }
 
     func toggleMenuOnly() {
-        guard let window else { return }
+        menuOnly.toggle()
+        if window != nil { restoreVisibility() }
+    }
+
+    func restoreVisibility() {
         if menuOnly {
-            showInDock()
-            menuOnly = false
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        } else {
-            menuOnly = true
-            window.orderOut(nil)
+            window?.orderOut(nil)
             NSApp.setActivationPolicy(.accessory)
+        } else {
+            showInDock()
+            window?.alphaValue = 1
+            if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+            window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 }

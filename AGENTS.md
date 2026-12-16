@@ -19,8 +19,8 @@ Line Tools compatibility issue on some Macs.
 
 The app lives in `Sources/AirCrate/`. Tests live in `Tests/AirCrateTests/`.
 
-- `AirCrate.swift` and `PlayerWindow.swift` manage the main window, drawer
-  and menu-bar player. Both views share one Library and Radio.
+- `AirCrate.swift`, `PlayerWindow.swift` and `StatusItem.swift` manage the
+  main window, drawer and menu-bar player. Both views share one Library and Radio.
 - `Station.swift` loads the station catalog. `Radio.swift` feeds the monitor
   and recorder from one connection. `ICY.swift` separates metadata from
   audio before `MP3.swift` parses the frames.

@@ -67,6 +67,7 @@ final class Monitor {
     private let node = AVAudioPlayerNode()
     private var started: ContinuousClock.Instant?
     private var running = false
+    var onUnderrun: (() -> Void)?
     private(set) var title: String?
     private(set) var elapsed = 0.0
     private(set) var bitrate: Int?
@@ -161,7 +162,8 @@ final class Monitor {
                     Task { @MainActor [weak self] in
                         guard let self, self.generation == token else { return }
                         self.scheduled -= count
-                        if !self.paused && self.scheduled == 0 && self.queued == 0 {
+                        if self.running && !self.paused && self.scheduled == 0 && self.queued == 0 {
+                            self.onUnderrun?()
                             self.delayed = false
                         }
                         if self.title != batch.title { self.elapsed = 0 }
