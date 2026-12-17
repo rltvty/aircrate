@@ -78,6 +78,7 @@ final class Library: NSObject, @preconcurrency AVAudioPlayerDelegate {
     private(set) var tracks: [SavedTrack] = []
     private(set) var current: SavedTrack?
     let monitor = Monitor()
+    @ObservationIgnored private var outputObserver: DefaultOutputObserver?
     private var filePaused = false
     private var streamWasPaused = false
     var canResumeStream: Bool { current != nil && monitor.paused }
@@ -95,6 +96,7 @@ final class Library: NSObject, @preconcurrency AVAudioPlayerDelegate {
     private(set) var error: String?
     private(set) var enabled = false
     private var player: AVAudioPlayer?
+    @ObservationIgnored private var previewRecovery: Task<Void, Never>?
     private var preview: Preview?
     private var offset = 0.0
     let radio: Radio
@@ -128,6 +130,7 @@ final class Library: NSObject, @preconcurrency AVAudioPlayerDelegate {
         muted = defaults.bool(forKey: "playerMuted")
         showRemaining = defaults.bool(forKey: "showRemaining")
         super.init()
+        outputObserver = DefaultOutputObserver { [weak self] in self?.outputChanged() }
         applyVolume()
         radio.onFinished = { [weak self] _ in self?.refresh() }
         monitor.onUnderrun = { [weak radio] in radio?.streamInterrupted() }
@@ -136,6 +139,24 @@ final class Library: NSObject, @preconcurrency AVAudioPlayerDelegate {
             let paused = monitor?.paused == true
             monitor?.reset()
             if paused { monitor?.togglePause() }
+        }
+    }
+
+    func outputChanged() {
+        monitor.outputChanged()
+        guard let player else { return }
+        // Recreate previews on the new default device once the route settles.
+        // A seek or track change supersedes this retry.
+        previewRecovery?.cancel()
+        previewRecovery = Task { [weak self, weak player] in
+            var delay = Duration.milliseconds(200)
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard let self, let player, self.player === player else { return }
+                self.seek(to: self.position)
+                if self.player !== player { return }
+                delay = .seconds(1)
+            }
         }
     }
 
@@ -226,6 +247,8 @@ final class Library: NSObject, @preconcurrency AVAudioPlayerDelegate {
     }
 
     private func stopFile() {
+        previewRecovery?.cancel()
+        previewRecovery = nil
         player?.stop()
         player = nil
         preview = nil
@@ -263,6 +286,7 @@ final class Library: NSObject, @preconcurrency AVAudioPlayerDelegate {
             player?.stop()
             player = audio
             offset = start
+            error = nil
         } catch { self.error = error.localizedDescription }
     }
 

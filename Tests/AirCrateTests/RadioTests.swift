@@ -92,10 +92,17 @@ private func silentFrame(padded: Bool = false) -> Data {
     try await Task.sleep(for: .milliseconds(350))
     let point = library.monitor.elapsed
     let queued = library.monitor.buffered
+    library.outputChanged()
     try await Task.sleep(for: .seconds(2))
+    #expect(library.position > 1 && library.current == preview)
+    #expect(library.muted && radio.active)
     #expect(library.monitor.elapsed == point && library.monitor.buffered > queued)
     #expect(library.play(preview))
     library.togglePause()
+    let filePosition = library.position
+    library.outputChanged()
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(library.paused && abs(library.position - filePosition) < 0.05)
     library.resumeStream()
     #expect(library.mode == .delayed && !library.paused)
     #expect(library.position == point)
@@ -745,4 +752,60 @@ private func silentFrame(padded: Bool = false) -> Data {
     #expect(try Data(contentsOf: file) == original)
     #expect(history.request(for: "Original") != nil)
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Original.mp3"])
+}
+
+@Test @MainActor func outputSwitchPreservesStream() async throws {
+    var parser = MP3()
+    let audio = Array(repeating: try #require(parser.append(silentFrame()).first), count: 250)
+    var latest: AudioOutput?
+    var attempts = 0
+    var underruns = 0
+    let monitor = Monitor { format, volume, changed in
+        attempts += 1
+        if attempts == 2 { throw RadioError("Output temporarily unavailable") }
+        let output = try AudioOutput(format: format, volume: volume, changed: changed)
+        latest = output
+        return output
+    }
+    defer { monitor.reset() }
+    monitor.volume = 0
+    monitor.onUnderrun = { underruns += 1 }
+    monitor.togglePause()
+    monitor.append(audio, title: "First")
+    monitor.togglePause()
+    let original = try #require(latest)
+    try await Task.sleep(for: .milliseconds(500))
+    let point = monitor.elapsed
+    let buffered = monitor.buffered
+    #expect(point > 0 && monitor.title == "First")
+    original.engine.stop()
+    NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: original.engine)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(monitor.error != nil && monitor.elapsed == point)
+    #expect(monitor.buffered == buffered)
+    monitor.append(audio, title: "Next")
+    #expect(monitor.buffered > buffered)
+    for _ in 0..<40 where monitor.elapsed == point {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(monitor.elapsed > point && monitor.title == "First")
+    #expect(monitor.error == nil && latest !== original)
+    #expect(latest?.node.volume == 0)
+    #expect(monitor.delayed && underruns == 0)
+
+    monitor.togglePause()
+    monitor.outputChanged()
+    monitor.outputChanged()
+    let frozen = monitor.elapsed
+    let remaining = monitor.buffered
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(monitor.paused && monitor.elapsed == frozen && monitor.buffered == remaining)
+    monitor.togglePause()
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(monitor.elapsed > frozen && monitor.delayed)
+    #expect(underruns == 0)
+    monitor.outputChanged()
+    monitor.reset()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(!monitor.playing && monitor.buffered == 0 && latest?.engine.isRunning == false)
 }
