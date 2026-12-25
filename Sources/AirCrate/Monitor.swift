@@ -63,8 +63,22 @@ final class Monitor {
     private var scheduled = 0
     private var generation = 0
     private var decoder: Decoder?
-    private var engine: AVAudioEngine?
-    private let node = AVAudioPlayerNode()
+    private struct Pending {
+        let pcm: AVAudioPCMBuffer
+        let title: String?
+        let levels: [Float]
+        var count: Int { Int(pcm.frameLength) / MP3.samples }
+    }
+    @ObservationIgnored private var pending = [Pending]()
+    @ObservationIgnored private var recovery: Task<Void, Never>?
+    private var output: AudioOutput?
+    typealias MakeOutput = @MainActor (AVAudioFormat, Float, @escaping @MainActor @Sendable () -> Void) throws -> AudioOutput
+    private let makeOutput: MakeOutput
+
+    init(makeOutput: @escaping MakeOutput = AudioOutput.init) {
+        self.makeOutput = makeOutput
+    }
+
     private var started: ContinuousClock.Instant?
     private var running = false
     var onUnderrun: (() -> Void)?
@@ -75,17 +89,22 @@ final class Monitor {
     private(set) var error: String?
     private(set) var paused = false
     private(set) var delayed = false
-    var volume: Float = 0.65 { didSet { node.volume = volume } }
+    var volume: Float = 0.65 { didSet { output?.node.volume = volume } }
     var sampleRate: Int? { decoder.map { Int($0.output.sampleRate) } }
     var buffered: Double { Double(queued + scheduled) * Double(MP3.samples) / Double(sampleRate ?? 44100) }
     var playing: Bool { running }
 
-    func reset() {
+    private func stopOutput() {
         generation += 1
-        node.stop()
-        engine?.stop()
-        engine?.detach(node)
-        engine = nil
+        recovery?.cancel()
+        recovery = nil
+        output?.stop()
+        output = nil
+    }
+
+    func reset() {
+        stopOutput()
+        pending.removeAll()
         decoder = nil
         backlog.removeAll()
         queued = 0
@@ -102,7 +121,7 @@ final class Monitor {
     }
 
     func append(_ frames: [MP3.Frame], title: String?) {
-        guard !frames.isEmpty, error == nil else { return }
+        guard !frames.isEmpty, error == nil || recovery != nil else { return }
         bitrate = frames.first?.bitrate
         let first = started ?? .now
         started = first
@@ -124,58 +143,96 @@ final class Monitor {
         paused.toggle()
         if paused {
             delayed = true
-            if running { node.pause() }
-        }
-        else {
-            if running { node.play() }
+            output?.node.pause()
+        } else {
             pump()
         }
     }
 
+    func outputChanged() {
+        guard decoder != nil else { return }
+        restartOutput(after: .milliseconds(200))
+    }
+
+    private func restartOutput(after delay: Duration) {
+        // Invalidate completion callbacks before stopping the old node. Its
+        // flushed buffers were neither played nor a network underrun.
+        stopOutput()
+        recovery = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.recovery = nil
+            self.error = nil
+            self.pump()
+        }
+    }
+
+    private func schedule(_ buffer: Pending, on output: AudioOutput) {
+        let token = generation
+        output.node.scheduleBuffer(buffer.pcm, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == token else { return }
+                guard self.output?.engine.isRunning == true else {
+                    self.outputChanged()
+                    return
+                }
+                let played = self.pending.removeFirst()
+                self.scheduled -= played.count
+                if self.running && !self.paused && self.scheduled == 0 && self.queued == 0 {
+                    self.onUnderrun?()
+                    self.delayed = false
+                }
+                if self.title != played.title { self.elapsed = 0 }
+                self.title = played.title
+                self.elapsed += Double(played.pcm.frameLength) / played.pcm.format.sampleRate
+                self.peaks = played.levels
+                self.pump()
+            }
+        }
+    }
+
     private func pump() {
-        guard !paused, error == nil else { return }
+        guard !paused, recovery == nil, error == nil else { return }
         do {
+            if decoder == nil, let first = backlog.first {
+                decoder = try Decoder(first.frames[0].format)
+            }
+            guard let decoder else { return }
+            if output == nil {
+                let token = generation
+                do {
+                    let fresh = try makeOutput(decoder.output, volume) { [weak self] in
+                        guard let self, self.generation == token else { return }
+                        self.outputChanged()
+                    }
+                    output = fresh
+                    for buffer in pending { schedule(buffer, on: fresh) }
+                } catch {
+                    // Bluetooth and USB outputs can be temporarily unavailable.
+                    self.error = error.localizedDescription
+                    restartOutput(after: .seconds(1))
+                    return
+                }
+            }
+            guard let output, output.engine.isRunning else {
+                outputChanged()
+                return
+            }
             while scheduled < 70 && !backlog.isEmpty {
                 let batch = backlog.removeFirst()
                 queued -= batch.frames.count
-                if decoder == nil {
-                    let decoder = try Decoder(batch.frames[0].format)
-                    let engine = AVAudioEngine()
-                    engine.attach(node)
-                    engine.connect(node, to: engine.mainMixerNode, format: decoder.output)
-                    self.engine = engine
-                    self.decoder = decoder
-                    node.volume = volume
-                    try engine.start()
-                }
-                guard let decoder else { return }
                 let pcm = try decoder.decode(batch.frames)
                 let levels = (0..<Int(pcm.format.channelCount)).map { channel in
                     UnsafeBufferPointer(start: pcm.floatChannelData![channel], count: Int(pcm.frameLength))
                         .reduce(Float.zero) { max($0, abs($1)) }
                 }
-                let count = batch.frames.count
-                let token = generation
-                let rate = decoder.output.sampleRate
-                scheduled += count
-                node.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.generation == token else { return }
-                        self.scheduled -= count
-                        if self.running && !self.paused && self.scheduled == 0 && self.queued == 0 {
-                            self.onUnderrun?()
-                            self.delayed = false
-                        }
-                        if self.title != batch.title { self.elapsed = 0 }
-                        self.title = batch.title
-                        self.elapsed += Double(count * MP3.samples) / rate
-                        self.peaks = levels
-                        self.pump()
-                    }
-                }
+                let buffer = Pending(pcm: pcm, title: batch.title, levels: levels)
+                pending.append(buffer)
+                scheduled += buffer.count
+                schedule(buffer, on: output)
             }
-            if !running && scheduled >= 40 {
-                node.play()
+            if (running || scheduled >= 40) && !output.node.isPlaying {
+                output.node.play()
                 running = true
             }
         } catch {
