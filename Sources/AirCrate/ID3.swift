@@ -13,7 +13,7 @@ struct TrackMarks: Equatable {
     mutating func toggle(_ interest: Interest) {
         if !interests.insert(interest).inserted { interests.remove(interest) }
         // Keep legacy ratings intact until the first interest edit.
-        stars = [0, 3, 4, 5][min(3, interests.count)]
+        stars = interests.isEmpty ? 0 : min(5, interests.count + 1)
     }
 }
 

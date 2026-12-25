@@ -156,7 +156,7 @@ private func silentFrame(padded: Bool = false) -> Data {
     restored.refresh(tracks)
     #expect(history.recent == ["A", "B"])
     #expect(restored.recent.isEmpty)
-    #expect(restored.marks(for: "A") == TrackMarks(stars: 4, interests: [.bassline, .drums]))
+    #expect(restored.marks(for: "A") == TrackMarks(stars: 3, interests: [.bassline, .drums]))
     restored.toggleInterest("A", .drums)
     restored.toggleInterest("A", .bassline)
     #expect(restored.marks(for: "A") == TrackMarks())
@@ -294,7 +294,7 @@ private func silentFrame(padded: Bool = false) -> Data {
     _ = try retry.append(Array(packets[1500..<2100]))
     try retry.finish()
     #expect(history.request(for: "Bad take") == nil)
-    #expect(try ID3.read(old).marks == TrackMarks(stars: 5, interests: [.voice, .melody, .other]))
+    #expect(try ID3.read(old).marks == TrackMarks(stars: 4, interests: [.voice, .melody, .other]))
     let backups = try FileManager.default.contentsOfDirectory(
         at: folder.appendingPathComponent("Flagged"), includingPropertiesForKeys: nil)
     let backup = try #require(backups.first)
@@ -601,7 +601,7 @@ private func silentFrame(padded: Bool = false) -> Data {
     try writer.metadata("Next")
     _ = try writer.append(frames)
     let url = try #require(writer.saved)
-    #expect(try ID3.read(url).marks == TrackMarks(stars: 3, flagged: true, interests: [.voice]))
+    #expect(try ID3.read(url).marks == TrackMarks(stars: 2, flagged: true, interests: [.voice]))
     let old = folder.appendingPathComponent("Old.mp3")
     try silentFrame().write(to: old)
     defaults.set(["Old": 4], forKey: "ratings")
@@ -816,13 +816,13 @@ private func silentFrame(padded: Bool = false) -> Data {
     var marks = TrackMarks(stars: 2)
     for (index, tag) in Interest.allCases.enumerated() {
         marks.toggle(tag)
-        #expect(marks.stars == [3, 4, 5, 5, 5][index])
+        #expect(marks.stars == [2, 3, 4, 5, 5][index])
         let header = try ID3().header(for: marks)
         #expect(try ID3(file: header + silentFrame()).marks == marks)
     }
     for (index, tag) in Interest.allCases.enumerated() {
         marks.toggle(tag)
-        #expect(marks.stars == [5, 5, 4, 3, 0][index])
+        #expect(marks.stars == [5, 4, 3, 2, 0][index])
     }
 }
 
