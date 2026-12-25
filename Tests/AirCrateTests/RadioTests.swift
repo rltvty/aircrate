@@ -134,7 +134,7 @@ private func silentFrame(padded: Bool = false) -> Data {
     #expect(!FileManager.default.fileExists(atPath: folder.path))
 }
 
-@Test @MainActor func ratingsPersistWithoutRecentHistory() throws {
+@Test @MainActor func interestsPersistWithoutRecentHistory() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
@@ -147,7 +147,8 @@ private func silentFrame(padded: Bool = false) -> Data {
     let tracks = try SavedTrack.scan(folder, excluding: nil)
     history.refresh(tracks)
     history.heard("A")
-    history.rate("A", stars: 4)
+    history.toggleInterest("A", .bassline)
+    history.toggleInterest("A", .drums)
     history.heard("B")
     history.heard("A")
     let restored = History(defaults: defaults)
@@ -155,9 +156,10 @@ private func silentFrame(padded: Bool = false) -> Data {
     restored.refresh(tracks)
     #expect(history.recent == ["A", "B"])
     #expect(restored.recent.isEmpty)
-    #expect(restored.rating("A") == 4)
-    restored.rate("A", stars: 4)
-    #expect(restored.rating("A") == 0)
+    #expect(restored.marks(for: "A") == TrackMarks(stars: 4, interests: [.bassline, .drums]))
+    restored.toggleInterest("A", .drums)
+    restored.toggleInterest("A", .bassline)
+    #expect(restored.marks(for: "A") == TrackMarks())
     #expect(try Data(contentsOf: url) == silentFrame())
 }
 
@@ -267,7 +269,7 @@ private func silentFrame(padded: Bool = false) -> Data {
     let initial = History(defaults: defaults)
     let files = try SavedTrack.scan(folder, excluding: nil)
     initial.refresh(files)
-    initial.rate("Bad take", stars: 5)
+    for tag in [Interest.voice, .melody, .other] { initial.toggleInterest("Bad take", tag) }
     initial.toggleFlag("Bad take")
     let flagged = try Data(contentsOf: old)
     #expect(defaults.object(forKey: "retakes") == nil)
@@ -292,7 +294,7 @@ private func silentFrame(padded: Bool = false) -> Data {
     _ = try retry.append(Array(packets[1500..<2100]))
     try retry.finish()
     #expect(history.request(for: "Bad take") == nil)
-    #expect(try ID3.read(old).marks == TrackMarks(stars: 5, flagged: false))
+    #expect(try ID3.read(old).marks == TrackMarks(stars: 5, interests: [.voice, .melody, .other]))
     let backups = try FileManager.default.contentsOfDirectory(
         at: folder.appendingPathComponent("Flagged"), includingPropertiesForKeys: nil)
     let backup = try #require(backups.first)
@@ -377,7 +379,7 @@ private func silentFrame(padded: Bool = false) -> Data {
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
 }
 
-@Test @MainActor func recentRatingsKeepAllTracksInOrder() throws {
+@Test @MainActor func interestEditsKeepAllTracksInOrder() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -399,9 +401,9 @@ private func silentFrame(padded: Bool = false) -> Data {
     for item in library.tracks { history.heard(item.title) }
     let original = history.recent
     #expect(original.count == 3)
-    history.rate("Artist — Two", stars: 4)
+    history.toggleInterest("Artist — Two", .drums)
     #expect(history.recent == original)
-    history.rate("Artist — Two", stars: 4)
+    history.toggleInterest("Artist — Two", .drums)
     #expect(history.recent == original)
 }
 
@@ -591,7 +593,7 @@ private func silentFrame(padded: Bool = false) -> Data {
     #expect(writer.status == .splitting)
     _ = try writer.append(frames)
     #expect(writer.status == .recording)
-    history.rate("Song", stars: 3)
+    history.toggleInterest("Song", .voice)
     history.toggleFlag("Song")
     #expect(!FileManager.default.fileExists(atPath: folder.path))
     #expect(defaults.object(forKey: "ratings") == nil)
@@ -599,7 +601,7 @@ private func silentFrame(padded: Bool = false) -> Data {
     try writer.metadata("Next")
     _ = try writer.append(frames)
     let url = try #require(writer.saved)
-    #expect(try ID3.read(url).marks == TrackMarks(stars: 3, flagged: true))
+    #expect(try ID3.read(url).marks == TrackMarks(stars: 3, flagged: true, interests: [.voice]))
     let old = folder.appendingPathComponent("Old.mp3")
     try silentFrame().write(to: old)
     defaults.set(["Old": 4], forKey: "ratings")
@@ -637,27 +639,27 @@ private func silentFrame(padded: Bool = false) -> Data {
     #expect(radio.history.recent == ["Joined"])
     radio.history.refresh(try SavedTrack.scan(folder, excluding: nil))
     #expect(radio.controls(for: "Joined") == .none)
-    #expect(radio.controls(for: "Repeat") == .starsAndFlag)
+    #expect(radio.controls(for: "Repeat") == .saved)
     #expect(radio.recordedBytes == 0)
     try radio.receive(.title("First full"), now: start + .seconds(3))
     try radio.receive(.frames(audio), now: start + .seconds(4))
     #expect(radio.captureStatus == .recording)
-    #expect(radio.controls(for: "First full") == .stars)
+    #expect(radio.controls(for: "First full") == .recording)
     #expect(radio.controls(for: "Joined") == .none)
     #expect(finished.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("Joined.mp3").path))
     try radio.receive(.title("Repeat"), now: start + .seconds(5))
-    #expect(radio.controls(for: "First full") == .stars)
+    #expect(radio.controls(for: "First full") == .recording)
     try radio.receive(.frames(audio), now: start + .seconds(6))
-    #expect(radio.controls(for: "First full") == .starsAndFlag)
+    #expect(radio.controls(for: "First full") == .saved)
     #expect(radio.captureStatus == .saved)
     #expect(finished == ["First full.mp3"])
     try radio.receive(.title("Interrupted"), now: start + .seconds(7))
     try radio.receive(.frames(audio), now: start + .seconds(8))
-    #expect(radio.controls(for: "Interrupted") == .stars)
+    #expect(radio.controls(for: "Interrupted") == .recording)
     radio.stop()
     #expect(radio.controls(for: "Interrupted") == .none)
-    #expect(radio.controls(for: "First full") == .starsAndFlag)
+    #expect(radio.controls(for: "First full") == .saved)
     let bytes = try Data(contentsOf: folder.appendingPathComponent("First full.mp3"))
     let pad = Int(ceil(3.0 * 44100 / 1152))
     #expect(try parser.append(bytes).count == 500 + 2 * pad)
@@ -808,4 +810,94 @@ private func silentFrame(padded: Bool = false) -> Data {
     monitor.reset()
     try await Task.sleep(for: .milliseconds(300))
     #expect(!monitor.playing && monitor.buffered == 0 && latest?.engine.isRunning == false)
+}
+
+@Test func interestRatingScale() throws {
+    var marks = TrackMarks(stars: 2)
+    for (index, tag) in Interest.allCases.enumerated() {
+        marks.toggle(tag)
+        #expect(marks.stars == [3, 4, 5, 5, 5][index])
+        let header = try ID3().header(for: marks)
+        #expect(try ID3(file: header + silentFrame()).marks == marks)
+    }
+    for (index, tag) in Interest.allCases.enumerated() {
+        marks.toggle(tag)
+        #expect(marks.stars == [5, 5, 4, 3, 0][index])
+    }
+}
+
+@Test @MainActor func trashSurvivesRestartAndSkipsRepeats() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let fm = FileManager.default
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        try? fm.removeItem(at: folder)
+    }
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    let url = folder.appendingPathComponent("Artist - Song.mp3")
+    let kept = folder.appendingPathComponent("Keep.mp3")
+    let moved = folder.appendingPathComponent("Trash.test")
+    try silentFrame().write(to: url)
+    try silentFrame().write(to: kept)
+    try ID3.update(url, marks: TrackMarks(stars: 2, flagged: true))
+    let title = "Artist — Song"
+    let original = History(defaults: defaults)
+    original.refresh(try SavedTrack.scan(folder, excluding: nil))
+    original.toggleTrash(title)
+    #expect(original.request(for: title) == nil)
+    #expect(!TrackTrash.contains(url))
+    #expect(try ID3.read(url).marks == TrackMarks(stars: 2, flagged: true, trashed: true))
+
+    let history = History(defaults: defaults)
+    let library = Library(radio: Radio(directory: folder, history: history))
+    library.refresh()
+    #expect(library.trashTracks.map(\.title) == [title])
+    let confirmed = library.trashTracks
+    history.toggleTrash(title)
+    #expect(history.request(for: title) != nil)
+    try library.emptyTrash(confirmed) { _ in Issue.record("Restored file was trashed") }
+    #expect(fm.fileExists(atPath: url.path))
+    history.toggleTrash(title)
+    #expect(throws: RadioError.self) {
+        try library.emptyTrash(library.trashTracks) { _ in throw RadioError("Mock Trash unavailable") }
+    }
+    #expect(!TrackTrash.contains(url))
+    #expect(library.trashTracks.count == 1)
+    let inProgress = Recording(directory: folder)
+    inProgress.label(title, retake: true)
+    var parser = MP3()
+    let audio = Array(repeating: try #require(parser.append(silentFrame()).first), count: 500)
+    inProgress.write(audio)
+    try library.emptyTrash(library.trashTracks) { try fm.moveItem(at: $0, to: moved) }
+    try inProgress.finish(complete: true, retake: true)
+    #expect(try ID3.read(moved).marks.trashed)
+    #expect(TrackTrash.contains(url))
+    #expect(library.trashTracks.isEmpty && !history.hasRecording(title))
+    #expect(try Data(contentsOf: kept) == silentFrame())
+    let writer = TrackWriter(directory: folder)
+    try writer.metadata("Joined")
+    _ = try writer.append(audio)
+    try writer.metadata(title)
+    _ = try writer.append(audio)
+    #expect(writer.status == .skipped && writer.recordingTitle == nil)
+    try writer.metadata("Next")
+    _ = try writer.append(audio)
+    #expect(writer.saved == nil && writer.status == .recording)
+    try writer.metadata("Last")
+    _ = try writer.append(audio)
+    #expect(writer.saved?.lastPathComponent == "Next.mp3")
+    #expect(!fm.fileExists(atPath: url.path) && !fm.fileExists(atPath: inProgress.url.path))
+
+    try fm.moveItem(at: moved, to: url)
+    library.refresh()
+    history.toggleTrash(title)
+    #expect(history.request(for: title) != nil)
+    let recovered = Recording(directory: folder)
+    recovered.label(title, retake: true)
+    recovered.write(audio)
+    try recovered.finish(complete: true, retake: true)
+    #expect(fm.fileExists(atPath: recovered.url.path))
+    #expect(!fm.fileExists(atPath: url.path))
 }

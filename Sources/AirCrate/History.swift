@@ -7,7 +7,7 @@ final class History {
     let defaults: UserDefaults
     private(set) var recent: [String] = []
     private var flags: [String: String] = [:]
-    private var ratings: [String: Int] = [:]
+    private var values: [String: TrackMarks] = [:]
     private var files: [String: URL] = [:]
     private(set) var tagError: String?
 
@@ -15,7 +15,9 @@ final class History {
         self.defaults = defaults
         defaults.removeObject(forKey: "recent")
         flags = defaults.dictionary(forKey: "retakes") as? [String: String] ?? [:]
-        ratings = defaults.dictionary(forKey: "ratings") as? [String: Int] ?? [:]
+        let ratings = defaults.dictionary(forKey: "ratings") as? [String: Int] ?? [:]
+        values = ratings.mapValues { TrackMarks(stars: $0) }
+        for title in flags.keys { values[title, default: TrackMarks()].flagged = true }
     }
 
     func heard(_ track: String) {
@@ -26,17 +28,20 @@ final class History {
     }
 
     func hasRecording(_ track: String) -> Bool { files[track] != nil }
-    func request(for track: String) -> String? { flags[track] }
-    func rating(_ track: String) -> Int { ratings[track] ?? 0 }
+    func isTrashed(_ item: SavedTrack) -> Bool {
+        files[item.title] == item.url && marks(for: item.title).trashed
+    }
+
+    func request(for track: String) -> String? { marks(for: track).trashed ? nil : flags[track] }
 
     func marks(for track: String) -> TrackMarks {
-        TrackMarks(stars: rating(track), flagged: flags[track] != nil)
+        values[track] ?? TrackMarks()
     }
 
     private func cache(_ marks: TrackMarks, for track: String) {
-        ratings[track] = marks.stars == 0 ? nil : marks.stars
+        values[track] = marks == TrackMarks() ? nil : marks
         // The token distinguishes cancellation and re-flagging during a take.
-        if !marks.flagged { flags[track] = nil }
+        if !marks.flagged || marks.trashed { flags[track] = nil }
         else if flags[track] == nil { flags[track] = UUID().uuidString }
     }
 
@@ -86,17 +91,24 @@ final class History {
         } catch { tagError = error.localizedDescription }
     }
 
+    func toggleInterest(_ track: String, _ interest: Interest) {
+        var value = marks(for: track)
+        guard !track.isEmpty, !value.trashed else { return }
+        value.toggle(interest)
+        apply(value, to: track)
+    }
+
+    func toggleTrash(_ track: String) {
+        guard !track.isEmpty else { return }
+        var value = marks(for: track)
+        value.trashed.toggle()
+        apply(value, to: track)
+    }
+
     func toggleFlag(_ track: String) {
         guard !track.isEmpty else { return }
         var value = marks(for: track)
         value.flagged.toggle()
-        apply(value, to: track)
-    }
-
-    func rate(_ track: String, stars: Int) {
-        guard !track.isEmpty, (1...5).contains(stars) else { return }
-        var value = marks(for: track)
-        value.stars = value.stars == stars ? 0 : stars
         apply(value, to: track)
     }
 }

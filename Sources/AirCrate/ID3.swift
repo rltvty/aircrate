@@ -1,15 +1,29 @@
 import Foundation
 
+enum Interest: String, CaseIterable {
+    case voice, bassline, drums, melody, other
+}
+
 struct TrackMarks: Equatable {
     var stars = 0
     var flagged = false
+    var interests: Set<Interest> = []
+    var trashed = false
+
+    mutating func toggle(_ interest: Interest) {
+        if !interests.insert(interest).inserted { interests.remove(interest) }
+        // Keep legacy ratings intact until the first interest edit.
+        stars = [0, 3, 4, 5][min(3, interests.count)]
+    }
 }
 
-/// AirCrate owns one popularimeter and one user text field. Retain all other
+/// AirCrate owns one popularimeter and its own user text fields. Retain other
 /// frames verbatim, including other players' ratings and embedded artwork.
 struct ID3 {
     private static let owner = Data("ratings@aircrate.local\0".utf8)
     private static let flagKey = Data("AIRCRATE_RETAKE\0".utf8)
+    private static let trashKey = Data("AIRCRATE_TRASH\0".utf8)
+    private static let interestKeys = Interest.allCases.map { ($0, Data("AIRCRATE_\($0.rawValue.uppercased())\0".utf8)) }
     private static let scale: [UInt8] = [0, 1, 64, 128, 196, 255]
     private static let invalid = RadioError("Invalid or unsupported ID3 tag. Recording unchanged.")
     private var version: UInt8 = 4
@@ -64,9 +78,21 @@ struct ID3 {
                 marks.stars = Self.scale.firstIndex(of: value) ?? min(5, 1 + Int(value) / 51)
                 counter = Data(payload.dropFirst(Self.owner.count + 1))
             } else if name == "TXXX", [0, 3].contains(payload.first!),
-                      payload.dropFirst().starts(with: Self.flagKey) {
+                      let separator = payload.dropFirst().firstIndex(of: 0) {
+                let key = Data(payload[(payload.startIndex + 1)...separator])
+                let value = payload.suffix(from: separator + 1).first == 49
+                if key == Self.flagKey {
+                    marks.flagged = value
+                } else if key == Self.trashKey {
+                    marks.trashed = value
+                } else if let (interest, _) = Self.interestKeys.first(where: { $0.1 == key }) {
+                    if value { marks.interests.insert(interest) }
+                } else {
+                    other.append(file[i..<end])
+                    i = end
+                    continue
+                }
                 guard file[i+8] == 0, file[i+9] == 0 else { throw Self.invalid }
-                marks.flagged = payload.dropFirst(1 + Self.flagKey.count).first == 49
             } else {
                 other.append(file[i..<end])
             }
@@ -86,9 +112,10 @@ struct ID3 {
         if marks.stars != 0 || !counter.isEmpty {
             add("POPM", Self.owner + Data([Self.scale[marks.stars]]) + counter)
         }
-        if marks.flagged {
-            add("TXXX", Data([0]) + Self.flagKey + Data("1".utf8))
-        }
+        func mark(_ key: Data) { add("TXXX", Data([0]) + key + Data("1".utf8)) }
+        if marks.flagged { mark(Self.flagKey) }
+        if marks.trashed { mark(Self.trashKey) }
+        for (interest, key) in Self.interestKeys where marks.interests.contains(interest) { mark(key) }
         guard !frames.isEmpty else { return Data() }
         guard frames.count < 1 << 28 else { throw Self.invalid }
         return Data([73, 68, 51, version, 0, 0]) + Self.size(frames.count, bits: 7) + frames

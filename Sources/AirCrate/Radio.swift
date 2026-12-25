@@ -7,6 +7,13 @@ final class Recording {
     private var bytes = Data()
     private var destination: URL?
     private var original: URL?
+    private var candidates: [URL] = []
+    private(set) var skipped = false
+    var hasSkipMarker: Bool {
+        // A recording put back from macOS Trash takes precedence over its marker.
+        candidates.contains(where: TrackTrash.contains)
+            && !candidates.contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
     private(set) var existing: URL?
     var byteCount: Int { bytes.count }
 
@@ -34,7 +41,9 @@ final class Recording {
         let complete = directory.appendingPathComponent(prefix + ".mp3")
         destination = complete
         let legacy = directory.appendingPathComponent(prefix.replacingOccurrences(of: " — ", with: " - ") + ".mp3")
-        original = [complete, legacy].first { FileManager.default.fileExists(atPath: $0.path) }
+        candidates = [complete, legacy]
+        original = candidates.first { FileManager.default.fileExists(atPath: $0.path) }
+        skipped = original == nil && hasSkipMarker
         if !retake { existing = original }
         url = existing ?? complete
     }
@@ -47,7 +56,12 @@ final class Recording {
 
     func finish(complete: Bool = false, retake: Bool = false, marks: TrackMarks = TrackMarks()) throws {
         defer { bytes = Data() }
-        guard complete, existing == nil, !bytes.isEmpty, let destination else { return }
+        guard complete, !skipped, !hasSkipMarker, existing == nil, !bytes.isEmpty, let destination else { return }
+        if let original, !retake {
+            existing = original
+            url = original
+            return
+        }
         let directory = destination.deletingLastPathComponent()
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -79,6 +93,7 @@ enum CaptureStatus: String {
     case waiting = "Waiting for next track"
     case recording = "Recording"
     case saved = "Already saved"
+    case skipped = "Skipped"
     case splitting = "Checking transition"
     case unavailable = "No track metadata"
     case connecting = "Connecting"
@@ -104,11 +119,11 @@ final class Radio {
     private var writerStatus: CaptureStatus = .waiting
     private var recordingTitle: String?
 
-    enum TrackControls { case none, stars, starsAndFlag }
+    enum TrackControls { case none, recording, saved }
 
     func controls(for track: String) -> TrackControls {
-        if history.hasRecording(track) { return .starsAndFlag }
-        return recordingTitle == track ? .stars : .none
+        if history.hasRecording(track) { return .saved }
+        return recordingTitle == track ? .recording : .none
     }
 
     var captureStatus: CaptureStatus {
