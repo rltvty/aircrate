@@ -39,5 +39,5 @@ The app lives in `Sources/AirCrate/`. Tests live in `Tests/AirCrateTests/`.
 - Keep incomplete takes in memory. Publish complete tracks only under
   `~/Music/AirCrate/`. Reuse existing files unless flagged for a retake.
   Archive the original in `Flagged/` only once the replacement is complete.
-- Persist ratings and retake flags in the MP3 tags. Keep the ten most
+- Persist interests, ratings, Trash and retake flags in the MP3 tags. Keep the ten most
   recent distinct titles in memory for the current session.

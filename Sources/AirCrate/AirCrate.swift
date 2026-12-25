@@ -61,6 +61,28 @@ private let phosphor = Color(red: 0.39, green: 1, blue: 0.22)
 private let gold = Color(red: 1, green: 0.8, blue: 0.3)
 private let panel = Color(red: 0.16, green: 0.16, blue: 0.24)
 
+private extension Interest {
+    var label: String {
+        switch self {
+        case .voice: "Lyrics / voice"
+        case .bassline: "Bassline"
+        case .drums: "Drumbeat"
+        case .melody: "Melody"
+        case .other: "Other"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .voice: "mic.fill"
+        case .bassline: "guitars"
+        case .drums: "metronome.fill"
+        case .melody: "music.note"
+        case .other: "ellipsis.circle"
+        }
+    }
+}
+
 private struct Key: ButtonStyle {
     @Environment(\.isEnabled) var enabled
     func makeBody(configuration: Configuration) -> some View {
@@ -88,6 +110,9 @@ struct PlayerView: View {
     private var history: History { radio.history }
     private var track: String { library.title }
     private var stationName: String { radio.station?.name ?? "No station" }
+    @State private var trashSelection: [SavedTrack] = []
+    @State private var confirmEmptyTrash = false
+    @State private var trashError: String?
     @State private var confirmStopRecording = false
     private var showRemaining: Bool { library.showRemaining }
     @GestureState private var scrubFraction: Double?
@@ -101,8 +126,22 @@ struct PlayerView: View {
                     library.refresh()
                 }
                 .onChange(of: player.drawerOpen) {
-                    if player.drawerOpen && player.selectedTab == .recent { library.refresh() }
+                    if player.drawerOpen && player.selectedTab != .stations { library.refresh() }
                 }
+                .alert("Empty AirCrate Trash?", isPresented: $confirmEmptyTrash) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Move to macOS Trash", role: .destructive) {
+                        do { try library.emptyTrash(trashSelection) }
+                        catch { trashError = error.localizedDescription }
+                    }
+                } message: {
+                    Text("Move \(trashSelection.count) \(trashSelection.count == 1 ? "recording" : "recordings") to macOS Trash? AirCrate will skip recording future repeats.")
+                }
+                .alert("Couldn’t empty Trash", isPresented: Binding(
+                    get: { trashError != nil }, set: { if !$0 { trashError = nil } }
+                )) {
+                    Button("OK") { trashError = nil }
+                } message: { Text(trashError ?? "") }
                 .alert("Stop recording?", isPresented: $confirmStopRecording) {
                     Button("Keep Recording", role: .cancel) {}
                     Button("Stop Recording", role: .destructive) { radio.stop() }
@@ -163,12 +202,14 @@ struct PlayerView: View {
                     stripe
                     tab(.stations)
                     tab(.recent)
+                    tab(.trash)
                     stripe
                 }
                 Group {
                     switch player.selectedTab {
                     case .stations: stationList
                     case .recent: recentList
+                    case .trash: trashList
                     }
                 }
                 .focusable(false)
@@ -384,7 +425,7 @@ struct PlayerView: View {
     private func tab(_ tab: PlayerWindow.Tab) -> some View {
         Button(tab.rawValue) {
             player.selectedTab = tab
-            if tab == .recent { library.refresh() }
+            if tab != .stations { library.refresh() }
         }
             .buttonStyle(.plain).focusable(false).bold().tracking(1).fixedSize()
             .foregroundStyle(player.selectedTab == tab ? gold : .white)
@@ -395,9 +436,22 @@ struct PlayerView: View {
     @ViewBuilder
     private func trackControls(_ title: String, showLabel: Bool = false) -> some View {
         let controls = radio.controls(for: title)
-        if controls != .none { stars(title) }
-        if showLabel { Spacer() }
-        if controls == .starsAndFlag { flag(title, showLabel: showLabel) }
+        let marked = history.marks(for: title).trashed
+        if controls != .none && !marked { interests(title) }
+        if showLabel { Spacer(minLength: 0) }
+        if controls == .saved && !marked { flag(title, showLabel: showLabel) }
+        if controls != .none {
+            Button { history.toggleTrash(title) } label: {
+                HStack(spacing: 4) {
+                    if marked { Text("RESTORE").font(.caption.bold()) }
+                    Image(systemName: marked ? "arrow.uturn.backward" : "trash")
+                        .frame(width: 20, height: 20)
+                }.contentShape(Rectangle()).foregroundStyle(marked ? gold : Color.gray)
+            }
+            .buttonStyle(.plain).focusable(false)
+            .help(marked ? "Restore from AirCrate Trash" : "Mark for Trash. Keep the file until Empty Trash.")
+            .accessibilityLabel((marked ? "Restore " : "Mark for Trash ") + title)
+        }
     }
 
     private func flag(_ title: String, showLabel: Bool) -> some View {
@@ -418,22 +472,62 @@ struct PlayerView: View {
         .accessibilityLabel(help + " • " + title)
     }
 
-    private func stars(_ title: String) -> some View {
-        let rating = history.rating(title)
-        return HStack(spacing: 0) {
-            ForEach(1...5, id: \.self) { score in
-                Button {
-                    history.rate(title, stars: score)
-                } label: {
-                    Image(systemName: score <= rating ? "star.fill" : "star")
-                        .frame(width: 21, height: 20).contentShape(Rectangle())
-                        .foregroundStyle(score <= rating ? gold : Color.gray)
+    private func interests(_ title: String) -> some View {
+        let selected = history.marks(for: title).interests
+        return HStack(spacing: 1) {
+            ForEach(Interest.allCases, id: \.self) { interest in
+                let active = selected.contains(interest)
+                Button { history.toggleInterest(title, interest) } label: {
+                    Image(systemName: interest.symbol)
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 22, height: 20).contentShape(Rectangle())
+                        .foregroundStyle(active ? panel : Color(white: 0.72))
+                        .background(active ? gold : Color.clear, in: RoundedRectangle(cornerRadius: 3))
                 }
                 .buttonStyle(.plain).focusable(false)
-                .help(score == rating ? "Clear rating" : "Rate \(score) out of 5")
-                .accessibilityLabel("Rate \(title) \(score) out of 5")
+                .help(interest.label)
+                .accessibilityLabel(interest.label + " • " + title)
+                .accessibilityValue(active ? "Selected" : "Off")
             }
         }
+    }
+
+    private var trashList: some View {
+        let tracks = library.trashTracks
+        return VStack(spacing: 0) {
+            if tracks.isEmpty {
+                Spacer()
+                Text("No saved tracks marked for Trash.")
+                Text("Marking a track keeps it until you empty Trash.")
+                    .foregroundStyle(.gray).font(.caption)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(tracks) { item in
+                            HStack {
+                                Button { library.play(item) } label: {
+                                    Text("▶ " + item.title).lineLimit(2)
+                                }.help("Preview • " + item.title)
+                                Spacer()
+                                Button("RESTORE") { history.toggleTrash(item.title) }
+                                    .foregroundStyle(gold)
+                            }
+                            .buttonStyle(.plain).padding(.horizontal, 9).frame(height: 42)
+                            .contextMenu { revealItem(item.title) }
+                        }
+                    }
+                }
+                HStack {
+                    Text("\(tracks.count) marked").foregroundStyle(.white)
+                    Spacer()
+                    Button("EMPTY TRASH…") {
+                        trashSelection = tracks
+                        confirmEmptyTrash = true
+                    }.buttonStyle(.plain).foregroundStyle(.orange).bold()
+                }.padding(9).background(panel)
+            }
+        }.frame(maxWidth: .infinity)
     }
 
     @ViewBuilder

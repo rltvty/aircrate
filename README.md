@@ -1,7 +1,15 @@
 # AirCrate
 
 A macOS player for HTTPS MP3 radio streams. Pause live audio, preview recent
-tracks, and save star ratings in the MP3 files.
+tracks, and tag vocals, basslines, drums, melodies and other interests in each MP3.
+
+The first interest gives a track 2 stars. Each additional interest adds a star
+up to 5. Clearing all interests removes the rating. Existing ratings stay
+unchanged until you edit interests.
+
+Review or restore marked tracks in the Trash tab. Confirming Empty Trash moves
+the MP3s to macOS Trash and leaves markers in `~/Music/AirCrate/Skipped/`
+to prevent repeat recordings.
 
 ## Setup
 

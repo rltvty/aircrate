@@ -2,7 +2,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class PlayerWindow {
-    enum Tab: String { case stations = "STATIONS", recent = "RECENT" }
+    enum Tab: String { case stations = "STATIONS", recent = "RECENT", trash = "TRASH" }
 
     private let defaults: UserDefaults
     private(set) var menuOnly: Bool {

@@ -104,7 +104,7 @@ final class TrackWriter {
     var onFinished: ((URL) -> Void)?
     var byteCount: Int { current.byteCount }
     var existing: URL? { current.existing }
-    var isRepeat: Bool { current.existing != nil }
+    var isRepeat: Bool { current.existing != nil || current.skipped }
     private var beganAtBoundary = false
     private var waitingForFirstChange = true
     private var leadIn = [MP3.Frame]()
@@ -116,6 +116,7 @@ final class TrackWriter {
     var status: CaptureStatus {
         if pending != nil { return .splitting }
         guard beganAtBoundary else { return .waiting }
+        if current.skipped { return .skipped }
         return isRepeat ? .saved : .recording
     }
 
@@ -203,7 +204,8 @@ final class TrackWriter {
         let nextRequest = history?.request(for: pending.title)
         next.label(pending.title, retake: nextRequest != nil)
         next.write(suffix)
-        if beganAtBoundary, index + pad <= frames.count, let title {
+        if beganAtBoundary, index + pad <= frames.count, let title,
+           !current.skipped, !current.hasSkipMarker {
             current.trim(to: byteCount - frames[endFrame...].reduce(0) { $0 + $1.bytes.count })
             let retake = request != nil && request == history?.request(for: title)
             var marks = history?.marks(for: title) ?? TrackMarks()
